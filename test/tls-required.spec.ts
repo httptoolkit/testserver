@@ -124,7 +124,7 @@ describe("TLS-required endpoints over plain HTTP", () => {
             req.on('error', reject);
             req.end();
         });
-        client.close();
+        client.destroy();
 
         expect(response.status).to.equal(200);
     });

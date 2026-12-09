@@ -45,6 +45,8 @@ describe("emudhra-intermediate endpoint", () => {
     });
     afterEach(async () => { await server.destroy(); });
 
+    // Node (24.23+) hard-blocks the compromised intermediate's key as CERT_REVOKED regardless
+    // of the trust store, so we can't use its verification and must check the chain ourselves.
     const connect = (servername: string, extra: tls.ConnectionOptions = {}) =>
         new Promise<tls.TLSSocket>((resolve, reject) => {
             const conn = tls.connect({
@@ -52,6 +54,7 @@ describe("emudhra-intermediate endpoint", () => {
                 host: '127.0.0.1',
                 servername,
                 ca: [EMSIGN_ECC_ROOT_CA_G3],
+                rejectUnauthorized: false,
                 ...extra
             });
             conn.on('secureConnect', () => resolve(conn));
@@ -66,6 +69,30 @@ describe("emudhra-intermediate endpoint", () => {
         expect(leaf.subjectAltName).to.equal('DNS:emudhra-intermediate.localhost');
         expect(leaf.issuer).to.equal('C=US\nO=eMudhra Inc\nCN=EM OV TLS CA - G3C');
         expect(leaf.ca).to.equal(false);
+
+        const root = new crypto.X509Certificate(EMSIGN_ECC_ROOT_CA_G3);
+        const chain: crypto.X509Certificate[] = [];
+        for (
+            let cert: crypto.X509Certificate | undefined = leaf;
+            cert && cert.fingerprint256 !== root.fingerprint256;
+            cert = cert.issuerCertificate
+        ) {
+            chain.push(cert);
+        }
+        expect(chain.map(c => c.subject.split('\n').pop())).to.deep.equal([
+            'CN=emudhra-intermediate.localhost',
+            'CN=EM OV TLS CA - G3C',
+            'CN=emSign Root TLS CA - G3'
+        ]);
+        chain.push(root);
+
+        const now = new Date();
+        for (let i = 0; i < chain.length - 1; i++) {
+            const [cert, issuer] = [chain[i]!, chain[i + 1]!];
+            expect(cert.checkIssued(issuer), `${cert.subject} issued by ${issuer.subject}`).to.equal(true);
+            expect(cert.verify(issuer.publicKey), `${cert.subject} signed by ${issuer.subject}`).to.equal(true);
+            expect(cert.validFromDate <= now && now <= cert.validToDate, `${cert.subject} in date`).to.equal(true);
+        }
     });
 
     it("copies the intermediate's exact subject encoding as the leaf's issuer", async () => {
@@ -100,11 +127,13 @@ describe("emudhra-intermediate endpoint", () => {
     });
 
     it("can serve the leaf without its chain", async () => {
-        const result = await connect('emudhra-intermediate--incomplete-chain.localhost')
-            .then((conn) => { conn.destroy(); return 'connected'; })
-            .catch((e: NodeJS.ErrnoException) => e.code);
+        const conn = await connect('emudhra-intermediate--incomplete-chain.localhost');
+        const leaf = conn.getPeerX509Certificate()!;
+        const { authorizationError } = conn;
+        conn.destroy();
 
-        expect(result).to.equal('UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+        expect(leaf.issuerCertificate).to.equal(undefined);
+        expect(authorizationError).to.equal('UNABLE_TO_VERIFY_LEAF_SIGNATURE');
     });
 
     it("rejects combinations that pick a different issuer", () => {
@@ -127,6 +156,7 @@ describe("emudhra-intermediate endpoint", () => {
                 host: '127.0.0.1',
                 servername: 'emudhra-intermediate--revoked.localhost',
                 ca: [EMSIGN_ECC_ROOT_CA_G3],
+                rejectUnauthorized: false,
                 requestOCSP: true
             });
             conn.on('OCSPResponse', (response) => { conn.destroy(); resolve(response); });

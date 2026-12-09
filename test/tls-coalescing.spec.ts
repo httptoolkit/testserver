@@ -32,7 +32,7 @@ describe("TLS connection coalescing prevention", () => {
             req.on('error', reject);
             req.end();
         });
-        client.close();
+        client.destroy();
 
         return status;
     }
