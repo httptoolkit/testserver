@@ -48,9 +48,9 @@ describe("WebSocket Delay endpoint", () => {
             ws.on('error', reject);
         });
 
-        // Wait for delay to complete before sending (echo handler needs to be registered)
-        await new Promise(resolve => setTimeout(resolve, 150));
-
+        // Messages sent before the delay completes are dropped (no echo handler yet), so
+        // we send repeatedly until the first echo arrives.
+        const sendInterval = setInterval(() => ws.send('test'), 10);
         ws.send('test');
 
         const receivedMessage = await new Promise<string>((resolve, reject) => {
@@ -58,10 +58,10 @@ describe("WebSocket Delay endpoint", () => {
                 resolve(data.toString());
             });
             ws.on('error', reject);
-        });
+        }).finally(() => clearInterval(sendInterval));
 
         const messageElapsed = Date.now() - startTime;
-        expect(messageElapsed).to.be.greaterThan(150);
+        expect(messageElapsed).to.be.greaterThan(90);
         expect(receivedMessage).to.equal('test');
         ws.close();
     });
